@@ -12,6 +12,9 @@ pub struct Account {
     pub tag: String,
     pub kind: Kind,
     pub config_dir: PathBuf,
+    /// Anthropic account and organization behind the login. Two config folders signed in to the
+    /// same one share their limits, so either login can read them.
+    pub identity: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +73,7 @@ pub fn discover() -> Vec<Account> {
             label,
             kind: Kind::Claude { keychain_service: KEYCHAIN_SERVICE.into() },
             config_dir: home.join(".claude"),
+            identity: identity_for(&home.join(".claude.json")),
         });
     }
 
@@ -103,6 +107,7 @@ pub fn discover() -> Vec<Account> {
             tag: tag_for(&label),
             label,
             kind: Kind::Claude { keychain_service: service },
+            identity: identity_for(&dir.join(".claude.json")),
             config_dir: dir,
         });
     }
@@ -137,6 +142,7 @@ fn codex(home: &Path) -> Option<Account> {
         tag: "Cx".into(),
         kind: Kind::Codex,
         config_dir: dir,
+        identity: None,
     })
 }
 
@@ -183,6 +189,17 @@ fn tag_for(label: &str) -> String {
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "?".into())
+}
+
+fn identity_for(claude_json: &Path) -> Option<String> {
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(claude_json).ok()?).ok()?;
+    let account = &json["oauthAccount"];
+    Some(format!(
+        "{}/{}",
+        account["accountUuid"].as_str()?,
+        account["organizationUuid"].as_str()?
+    ))
 }
 
 fn label_for(claude_json: &Path, service: &str, fallback: &str) -> String {

@@ -221,7 +221,7 @@ fn spawn_poller(accounts: Vec<Account>, states: States, ctx: egui::Context, refr
                 let Kind::Claude { keychain_service } = &account.kind else { continue };
                 states.lock().unwrap()[i].checking = true;
                 ctx.request_repaint();
-                let result = poll(keychain_service);
+                let result = poll(account, keychain_service, &accounts);
                 let mut states = states.lock().unwrap();
                 let state = &mut states[i];
                 match result {
@@ -298,16 +298,31 @@ fn spawn_scanner(accounts: Vec<Account>, states: States, ctx: egui::Context, ret
 }
 
 /// Reads the token fresh each time so we pick up refreshes done by Claude Code itself.
-fn poll(keychain_service: &str) -> Result<Vec<Limit>, String> {
-    let token = accounts::read_token(keychain_service)
-        .ok_or("no credentials in Keychain")?;
-    if token
-        .expires_at_ms
-        .is_some_and(|exp| exp <= Utc::now().timestamp_millis())
-    {
-        return Err("token expired. start a claude session on this account, then refresh".into());
+/// Claude Code only refreshes a login while a CLI session uses it, so when this one has lapsed
+/// we read the limits with another login of the same Anthropic account.
+fn poll(account: &Account, keychain_service: &str, accounts: &[Account]) -> Result<Vec<Limit>, String> {
+    let now = Utc::now().timestamp_millis();
+    let live = |service: &str| {
+        accounts::read_token(service).filter(|t| t.expires_at_ms.is_none_or(|exp| exp > now))
+    };
+    if accounts::read_token(keychain_service).is_none() {
+        return Err("no credentials in Keychain".into());
     }
-    api::fetch(&token.access_token)
+    let token = live(keychain_service).or_else(|| {
+        let identity = account.identity.as_ref()?;
+        accounts
+            .iter()
+            .filter(|other| other.identity.as_ref() == Some(identity))
+            .filter_map(|other| match &other.kind {
+                Kind::Claude { keychain_service: s } if s != keychain_service => live(s),
+                _ => None,
+            })
+            .next()
+    });
+    match token {
+        Some(token) => api::fetch(&token.access_token),
+        None => Err("token expired. start a claude session on this account, then refresh".into()),
+    }
 }
 
 impl eframe::App for App {
